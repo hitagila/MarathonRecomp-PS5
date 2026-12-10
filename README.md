@@ -27,7 +27,6 @@ You need a PS5 that can run homebrew, with:
 
 - **ftpsrv** (port 2121) or another way to copy files to `/data`
 - **ShadowMountPlus**, to put `/data/homebrew` titles on the home screen
-- **elfldr** on port 9021 (optional, only for the overlay's temperatures)
 
 Then:
 
