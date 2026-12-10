@@ -109,9 +109,13 @@ function(BIN2C)
     set(RESOURCE_OUTPUTS ${RESOURCE_OUTPUTS} "${ARGS_DEST_FILE}.c" PARENT_SCOPE)
 endfunction()
 
-file(STRINGS "${MR_SRC}/CMakeLists.txt" BIN2C_CALLS REGEX "^BIN2C\\(")
+# Indented ones too (the game icon's is inside if (APPLE)); skip macOS-only ones.
+file(STRINGS "${MR_SRC}/CMakeLists.txt" BIN2C_CALLS REGEX "^[ \t]*BIN2C\\(")
 foreach(call IN LISTS BIN2C_CALLS)
     string(STRIP "${call}" call)
+    if (call MATCHES "MSL_|_mac\\.")
+        continue()
+    endif()
     # Upstream's calls are written for MarathonRecomp/, not this project.
     string(REPLACE "\${PROJECT_SOURCE_DIR}" "${MR_SRC}" call "${call}")
     cmake_language(EVAL CODE "${call}")
