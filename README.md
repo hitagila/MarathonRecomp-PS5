@@ -4,16 +4,6 @@ A native PS5 port of [MarathonRecomp](https://github.com/sonicnext-dev/MarathonR
 
 **No game files are included.** You need your own copy of the game, installed with MarathonRecomp's PC installer. The release's `eboot.bin` contains code recompiled from the game, so keep this repository private.
 
-## What works
-
-Tested on a PS5 on firmware 13.60:
-
-- Boot, menus, loading into stages and Sonic's first cutscenes
-- Saving
-- Audio and the DualSense controller
-
-Not tested yet: the rest of the story modes, DLC, and long play sessions.
-
 ### PS5 defaults
 
 | Setting | Value |
