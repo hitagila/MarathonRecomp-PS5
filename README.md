@@ -78,7 +78,7 @@ sudo ./build.sh all "/path/to/your/game"
 | `PS5_IP=… ./build.sh upload` | Copies the title to the console over FTP (keeps `user/`) |
 | `PS5_IP=… ./build.sh log` | Fetches `marathon.log` into `out/` |
 
-`deps` needs clang 18, 20 and 22, lld 22, LLVM 20 with libclc and llvm-spirv 20, meson (from pipx), cmake, ninja, git, xxd, zip, lftp, Python 3 with Pillow, and the zlib headers. Set `MR_PS5_DEPS` to keep `deps/` somewhere else.
+`deps` needs clang 18, 20 and 22, lld 22, LLVM 20 with libclc and llvm-spirv 20, meson (from pipx), cmake, ninja, git, xxd, zip, lftp, Python 3 with Pillow and NumPy, and the zlib headers. Set `MR_PS5_DEPS` to keep `deps/` somewhere else.
 
 ## Repository layout
 
@@ -91,7 +91,7 @@ sudo ./build.sh all "/path/to/your/game"
 | `codegen/` | Runs upstream's code generators on your game files, without the desktop build |
 | `toolchain/` | Compiler and linker wrappers for the PS5 title |
 | `tools/` | Dependency setup (PS5 SDK, RADV, FFmpeg) |
-| `title/` | `sce_sys/param.json` |
+| `title/` | `sce_sys/param.json`, and the home screen background `pic0.png` (converted to `pic0.dds`/`pic1.dds` by `make_bc7_dds.py`) |
 | `LICENSES/` | Third-party licences |
 
 ## Credits

@@ -23,5 +23,6 @@ licences of what the PS5 title is built from or links into `eboot.bin`:
 | Mesa (RADV, via PS5_Mesa) | MIT | `Mesa.txt` |
 | PS5_Vulkan (title tooling, libc.prx) | GPL-3.0 | `PS5_Vulkan.txt` |
 | PS5_PayloadSDK | GPL-3.0 | `PS5_PayloadSDK.txt` |
+| `title/make_bc7_dds.py` (from the Sonic Dream Team PS5 port) | LGPL-2.1-or-later | `FFmpeg.txt` (same licence text) |
 
 Sonic the Hedgehog (2006) is © SEGA. No game data is part of this repository.

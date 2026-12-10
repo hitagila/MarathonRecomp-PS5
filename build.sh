@@ -128,6 +128,12 @@ import sys
 from PIL import Image
 Image.open(sys.argv[1]).convert("RGB").resize((512, 512), Image.LANCZOS).save(sys.argv[2])
 EOF
+    # Home screen background: title/pic0.png as BC7 DDS (slow, so cached in out/).
+    if [[ ! -f $out/pic0.dds || $repo/title/pic0.png -nt $out/pic0.dds ]]; then
+        python3 "$repo/title/make_bc7_dds.py" "$repo/title/pic0.png" "$out/pic0.dds"
+    fi
+    cp "$out/pic0.dds" "$dest/sce_sys/pic0.dds"
+    cp "$out/pic0.dds" "$dest/sce_sys/pic1.dds"
     (cd "$out" && zip -qr "$title_id.zip" "$title_id")
     ls -la "$dest" "$dest/sce_sys" "$dest/sce_module" "$dest.zip"
 }
@@ -142,6 +148,7 @@ cmd_upload() {
     # cache and marathon.log stay. eboot.bin and param.json go up last.
     lftp -e "set net:max-retries 3; set net:timeout 30; mkdir -p $dir/sce_sys; mkdir -p $dir/sce_module; \
         put -O $dir/sce_module '$dest/sce_module/libc.prx'; put -O $dir/sce_sys '$dest/sce_sys/icon0.png'; \
+        put -O $dir/sce_sys '$dest/sce_sys/pic0.dds'; put -O $dir/sce_sys '$dest/sce_sys/pic1.dds'; \
         put -O $dir '$dest/eboot.bin'; put -O $dir/sce_sys '$dest/sce_sys/param.json'; \
         cls -l $dir; bye" "ftp://$PS5_IP:$PS5_FTP_PORT"
 }
