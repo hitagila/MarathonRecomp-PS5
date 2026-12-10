@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Links the Sonic 2006 PS5 title:  ps5-title-link <objects/archives...> -o <out.elf> [-l..] [-Wl,..]
+#
+# Follows PS5_Vulkan's title recipe: its CRT and C++ runtime glue, RADV linked
+# statically through tools/radv-link.sh, then tooling's ps5-native-tool turns
+# the ELF into a title image and fake-signs it as eboot.bin next to <out.elf>.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+pv=${MR_PS5_DEPS:-$here/../deps}/PS5_Vulkan
+sdk_root=$pv/.deps/native/ps5-payload-sdk
+archive=$pv/.deps/native/radv-release/lib/libvulkan_radeon.ps5.a
+native=$pv/tooling/native
+tool=$pv/build/host/ps5-native-tool
+export LLVM_CONFIG=${LLVM_CONFIG:-/usr/bin/llvm-config-18}
+export PS5_PAYLOAD_SDK=$sdk_root PS5_CLANG=clang-18
+
+out="" inputs=() extra=()
+while (($#)); do
+    case $1 in
+        -o) out=$2; shift 2 ;;
+        # libc, libc++, threads, rt and dl are part of the recipe.
+        -lpthread|-lrt|-ldl|-lm|-lc|-lstdc++|-lc++|-pthread) shift ;;
+        -Wl,*)
+            IFS=, read -ra parts <<< "${1#-Wl,}"; shift
+            for ((i = 0; i < ${#parts[@]}; i++)); do
+                case ${parts[i]} in
+                    --export-dynamic|-E) ;;          # a title exports nothing
+                    -rpath|-rpath-link) i=$((i + 1)) ;;
+                    -rpath=*|--rpath=*|-rpath-link=*) ;;
+                    *) extra+=("${parts[i]}") ;;
+                esac
+            done ;;
+        -l*|-L*) extra+=("$1"); shift ;;
+        -*) shift ;;
+        *) inputs+=("$1"); shift ;;
+    esac
+done
+[[ -n $out ]] || { echo "ps5-title-link: no -o" >&2; exit 2; }
+[[ -x $tool && -f $archive ]] || { echo "ps5-title-link: run ps5/setup-deps.sh first" >&2; exit 2; }
+
+work=$out.d
+mkdir -p "$work/obj" "$work/stubs"
+for unit in app_crt app_cpp_runtime; do
+    if [[ ! -f $work/obj/$unit.o || $native/$unit.cpp -nt $work/obj/$unit.o ]]; then
+        "$here/ps5-clang++" -std=c++20 -O2 -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections \
+            -c "$native/$unit.cpp" -o "$work/obj/$unit.o"
+    fi
+done
+# AGC comes from system modules; these stubs only name the imports.
+stub() {
+    [[ -f $work/stubs/$1.so ]] && return
+    "$here/ps5-clang" -std=c11 -O2 -fPIC -c "$pv/$2" -o "$work/obj/$1_stub.o"
+    "$sdk_root/bin/prospero-lld" --shared -soname "$1.prx" -o "$work/stubs/$1.so" "$work/obj/$1_stub.o"
+}
+stub libSceAgc vendor/ps5/sdk/stubs/agc_canary_link_stub.c
+stub libSceAgcDriver vendor/ps5/sdk/stubs/agc_driver_canary_link_stub.c
+
+# shellcheck source=/dev/null
+source "$pv/tools/radv-link.sh"
+radv_link_recipe "$pv" "$sdk_root" "$archive" || exit 2
+
+# A title doesn't get libScePosixForWebKit or libkernel_sys loaded: leave them out.
+sdk_libs=()
+for lib in "$sdk_root"/target/lib/*.so; do
+    case $(basename -- "$lib") in
+        libScePosixForWebKit.so|libkernel_sys.so) ;;
+        *) sdk_libs+=("$lib") ;;
+    esac
+done
+# lld 22 for -z nodynamic-undefined-weak (Mesa's weak dispatch entries stay null).
+LLVM_CONFIG=/usr/bin/llvm-config-22 "$sdk_root/bin/prospero-lld" \
+    "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
+    -z nodynamic-undefined-weak \
+    --version-script "$native/app-symbols.map" --exclude-libs=ALL \
+    -e _start -o "$work/llvm-pie.elf" \
+    "$work/obj/app_crt.o" "$work/obj/app_cpp_runtime.o" \
+    --start-group "${inputs[@]}" --end-group \
+    "${extra[@]}" \
+    "$work/stubs/libSceAgc.so" "$work/stubs/libSceAgcDriver.so" \
+    "${radv_link_inputs[@]}" \
+    --as-needed "${sdk_libs[@]}"
+
+# The kernel can't map large-code-model sections or W+X segments.
+readelf=/usr/bin/llvm-readelf-22
+if "$readelf" -S -W "$work/llvm-pie.elf" | grep -qE ' \.l(text|data|bss|rodata)[. ]'; then
+    echo "ps5-title-link: large-code-model sections; build with -mcmodel=small" >&2; exit 2
+fi
+if "$readelf" -l -W "$work/llvm-pie.elf" | awk '$1 == "LOAD" && $0 ~ / RWE /' | grep -q .; then
+    echo "ps5-title-link: writable+executable segment" >&2; exit 2
+fi
+
+"$tool" link --in "$work/llvm-pie.elf" --out "$out" \
+    --stub-dir "$sdk_root/target/lib" --stub "$work/stubs/libSceAgc.so" \
+    --stub "$work/stubs/libSceAgcDriver.so" --module-sdk 0x02000009 \
+    --companion-sdk 0x08050001 --file-name eboot.elf
+"$tool" self --sign --in "$out" --out "$(dirname -- "$out")/eboot.bin" --magic 0x1D3D154F

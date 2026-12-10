@@ -1,0 +1,24 @@
+#!/bin/sh
+# C/C++ compiler for the Sonic 2006 PS5 title. Called as ps5-clang or ps5-clang++.
+# Target and flags follow PS5_Vulkan's title compiler (tooling/prospero-clang18);
+# the SDK is the one tools/setup-deps.sh puts in deps/PS5_Vulkan/.deps/native.
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+sdk_root=${MR_PS5_SDK:-${MR_PS5_DEPS:-$here/../deps}/PS5_Vulkan/.deps/native/ps5-payload-sdk}
+case $(basename -- "$0") in
+    *++) compiler=clang++-18
+         lang_flags="-fexceptions -fcxx-exceptions -frtti -fasynchronous-unwind-tables" ;;
+    *)   compiler=clang-18
+         lang_flags="-fasynchronous-unwind-tables" ;;
+esac
+# -femulated-tls: titles linked this way get no static TLS from libkernel.
+# -fdenormal-fp-math=ieee: the target default assumes a flush-to-zero MXCSR.
+exec "$compiler" \
+    -target x86_64-sie-ps5 \
+    -fvisibility-nodllstorageclass=default \
+    -isysroot "$sdk_root" \
+    -isystem "$sdk_root/target/include/c++/v1" \
+    -isystem "$sdk_root/target/include" \
+    -fno-stack-protector -fno-plt -femulated-tls \
+    -fdenormal-fp-math=ieee \
+    $lang_flags \
+    "$@"

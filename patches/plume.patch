@@ -1,0 +1,114 @@
+diff --git a/plume_render_interface_types.h b/plume_render_interface_types.h
+index 02bdbfe..4ee3fe0 100644
+--- a/plume_render_interface_types.h
++++ b/plume_render_interface_types.h
+@@ -47,6 +47,17 @@ namespace plume {
+     typedef ANativeWindow* RenderWindow;
+ #elif defined(PLUME_SDL_VULKAN_ENABLED)
+     typedef SDL_Window *RenderWindow;
++#elif defined(__PROSPERO__)
++    // PS5: no window system. The swap chain goes on the display's plane
++    // (VK_KHR_display) at this size, and VideoOut scales it to the TV.
++    struct RenderWindow {
++        uint32_t width;
++        uint32_t height;
++        bool operator==(const struct RenderWindow& rhs) const {
++            return width == rhs.width && height == rhs.height;
++        }
++        bool operator!=(const struct RenderWindow& rhs) const { return !(*this == rhs); }
++    };
+ #elif defined(__linux__)
+     struct RenderWindow {
+         Display* display;
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index 7ff3a87..c4ab1df 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -58,6 +58,8 @@ namespace plume {
+ #   endif
+ #   elif defined(__APPLE__)
+         VK_EXT_METAL_SURFACE_EXTENSION_NAME,
++#   elif defined(__PROSPERO__)
++        VK_KHR_DISPLAY_EXTENSION_NAME,
+ #   endif
+     };
+ 
+@@ -2140,6 +2142,39 @@ namespace plume {
+             fprintf(stderr, "vkCreateXlibSurfaceKHR failed with error code 0x%X.\n", res);
+             return;
+         }
++#   elif defined(__PROSPERO__)
++        // The one display VideoOut exposes, its first mode, and a surface on
++        // its plane covering the whole display.
++        VulkanInterface *renderInterface = commandQueue->device->renderInterface;
++        VkPhysicalDevice displayDevice = commandQueue->device->physicalDevice;
++        uint32_t displayCount = 1;
++        VkDisplayPropertiesKHR displayProperties = {};
++        res = vkGetPhysicalDeviceDisplayPropertiesKHR(displayDevice, &displayCount, &displayProperties);
++        if ((res < 0) || (displayCount == 0)) {
++            fprintf(stderr, "vkGetPhysicalDeviceDisplayPropertiesKHR failed with error code 0x%X.\n", res);
++            return;
++        }
++
++        uint32_t modeCount = 1;
++        VkDisplayModePropertiesKHR modeProperties = {};
++        res = vkGetDisplayModePropertiesKHR(displayDevice, displayProperties.display, &modeCount, &modeProperties);
++        if ((res < 0) || (modeCount == 0)) {
++            fprintf(stderr, "vkGetDisplayModePropertiesKHR failed with error code 0x%X.\n", res);
++            return;
++        }
++
++        VkDisplaySurfaceCreateInfoKHR surfaceCreateInfo = {};
++        surfaceCreateInfo.sType = VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR;
++        surfaceCreateInfo.displayMode = modeProperties.displayMode;
++        surfaceCreateInfo.planeIndex = 0;
++        surfaceCreateInfo.transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
++        surfaceCreateInfo.alphaMode = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
++        surfaceCreateInfo.imageExtent = displayProperties.physicalResolution;
++        res = vkCreateDisplayPlaneSurfaceKHR(renderInterface->instance, &surfaceCreateInfo, nullptr, &surface);
++        if (res != VK_SUCCESS) {
++            fprintf(stderr, "vkCreateDisplayPlaneSurfaceKHR failed with error code 0x%X.\n", res);
++            return;
++        }
+ #   elif defined(__APPLE__)
+         assert(desc.renderWindow.window != 0);
+         assert(desc.renderWindow.view != 0);
+@@ -2486,6 +2521,9 @@ namespace plume {
+         // The attributes width and height members do not include the border.
+         dstWidth = attributes.width;
+         dstHeight = attributes.height;
++#   elif defined(__PROSPERO__)
++        dstWidth = desc.renderWindow.width;
++        dstHeight = desc.renderWindow.height;
+ #   elif defined(__APPLE__)
+         CocoaWindowAttributes attributes;
+         windowWrapper->getWindowAttributes(&attributes);
+@@ -4499,16 +4537,28 @@ namespace plume {
+ 
+     // VulkanInterface
+ 
++#if defined(__PROSPERO__)
++}
++extern "C" void *vk_icdGetInstanceProcAddr(void *instance, const char *name);
++namespace plume {
++#endif
++
+ #if defined(PLUME_SDL2_VULKAN_ENABLED)
+     VulkanInterface::VulkanInterface(RenderWindow sdlWindow) {
+ #else
+     VulkanInterface::VulkanInterface() {
+ #endif
++#   if defined(__PROSPERO__)
++        // RADV is linked into the title statically; there is no Vulkan loader.
++        VkResult res = VK_SUCCESS;
++        volkInitializeCustom(reinterpret_cast<PFN_vkGetInstanceProcAddr>(&vk_icdGetInstanceProcAddr));
++#   else
+         VkResult res = volkInitialize();
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "volkInitialize failed with error code 0x%X.\n", res);
+             return;
+         }
++#   endif
+ 
+         appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+         appInfo.pApplicationName = "plume";

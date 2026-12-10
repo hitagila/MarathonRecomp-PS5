@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stand-in linker for FFmpeg's configure. A PS5 program can only be linked as a
+# whole title (ps5-title-link), so configure's link tests just produce their
+# output file. Anything it then wrongly assumes exists shows up as an undefined
+# symbol at the title link.
+out=a.out
+while [ $# -gt 0 ]; do
+    case $1 in
+        -o) out=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+: > "$out"

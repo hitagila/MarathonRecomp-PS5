@@ -1,0 +1,3 @@
+# Build output and the PS5 dependencies (./build.sh deps)
+/out/
+/deps/

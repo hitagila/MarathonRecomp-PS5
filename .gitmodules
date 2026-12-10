@@ -1,0 +1,3 @@
+[submodule "marathonrecomp"]
+	path = marathonrecomp
+	url = https://github.com/sonicnext-dev/MarathonRecomp.git

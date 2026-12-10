@@ -1,0 +1,700 @@
+diff --git a/MarathonRecomp/gpu/video.cpp b/MarathonRecomp/gpu/video.cpp
+index 391fe5b..3c558f4 100644
+--- a/MarathonRecomp/gpu/video.cpp
++++ b/MarathonRecomp/gpu/video.cpp
+@@ -46,6 +46,11 @@
+ #include <magic_enum/magic_enum.hpp>
+ #endif
+ 
++#ifdef __PROSPERO__
++#include <ps5_pad.h>
++#include <ps5_temps.h>
++#endif
++
+ #define MARATHON_RECOMP
+ #include "../../tools/XenosRecomp/XenosRecomp/shader_common.h"
+ #include "gpu/shader/shaders.h"
+@@ -1302,6 +1307,10 @@ bool Video::CreateHostDevice(const char* sdlVideoDriver, bool graphicsApiRetry)
+     bool lowEndType = deviceDescription.type != RenderDeviceType::UNKNOWN && deviceDescription.type != RenderDeviceType::DISCRETE;
+     bool lowEndMemory = deviceDescription.dedicatedVideoMemory < LowEndMemoryLimit;
+     bool lowEndUMA = deviceDescription.type == RenderDeviceType::UNKNOWN && g_capabilities.uma;
++#ifdef __PROSPERO__
++    // The PS5 APU reports as integrated/UMA but is not a low-end GPU: keep the PS5 defaults.
++    lowEndType = lowEndMemory = lowEndUMA = false;
++#endif
+     if (lowEndType || lowEndMemory || lowEndUMA)
+     {
+         // Switch to low end defaults if a non-discrete GPU was detected or a low amount of VRAM was detected.
+@@ -1930,6 +1939,73 @@ static void DrawFPS()
+     drawList->AddText(g_pFntRodin, fontSize, textPos, IM_COL32_WHITE, fmt.c_str());
+ }
+ 
++#ifdef __PROSPERO__
++// PS5 debug overlay, toggled with L3+R3: FPS, frame time, CPU and SoC temperatures.
++static void DrawPS5DebugOverlay()
++{
++    if (!PS5Pad_DebugOverlayEnabled())
++        return;
++
++    double time = ImGui::GetTime();
++    static double updateTime = -10.0;
++    static double totalDeltaTime = 0.0;
++    static double worstDeltaTime = 0.0;
++    static uint32_t totalDeltaCount = 0;
++    static double fps = 0.0, avgMs = 0.0, worstMs = 0.0;
++    static int cpuTemp = 0, socTemp = 0;
++    static bool cpuOk = false, socOk = false;
++
++    double delta = g_presentProfiler.value.load();
++    totalDeltaTime += delta;
++    worstDeltaTime = std::max(worstDeltaTime, delta);
++    totalDeltaCount++;
++
++    if (time - updateTime >= 1.0)
++    {
++        if (totalDeltaCount > 0)
++        {
++            avgMs = totalDeltaTime / static_cast<double>(totalDeltaCount);
++            fps = 1000.0 / std::max(avgMs, 1.0);
++            worstMs = worstDeltaTime;
++        }
++
++        PS5Temps_Get(&cpuTemp, &socTemp);
++        cpuOk = cpuTemp >= 0;
++        socOk = socTemp >= 0;
++
++        updateTime = time;
++        totalDeltaTime = 0.0;
++        worstDeltaTime = 0.0;
++        totalDeltaCount = 0;
++    }
++
++    std::string lines[] =
++    {
++        fmt::format("FPS: {:.1f}", fps),
++        fmt::format("Frame time: {:.2f} ms (worst {:.2f} ms)", avgMs, worstMs),
++        cpuOk ? fmt::format("CPU temp: {} C", cpuTemp) : std::string("CPU temp: n/a"),
++        socOk ? fmt::format("SoC temp: {} C", socTemp) : std::string("SoC temp: n/a"),
++    };
++
++    auto drawList = ImGui::GetForegroundDrawList();
++    auto fontSize = Scale(10);
++    float lineHeight = fontSize * 1.2f;
++    float width = 0.0f;
++    for (auto& line : lines)
++        width = std::max(width, g_pFntRodin->CalcTextSizeA(fontSize, FLT_MAX, 0, line.c_str()).x);
++
++    ImVec2 min = { Scale(40), Scale(50) };
++    ImVec2 max = { min.x + width + Scale(8), min.y + lineHeight * std::size(lines) + Scale(4) };
++    drawList->AddRectFilled(min, max, IM_COL32(0, 0, 0, 200));
++
++    for (size_t i = 0; i < std::size(lines); i++)
++    {
++        ImVec2 pos = { min.x + Scale(4), min.y + Scale(2) + lineHeight * i };
++        drawList->AddText(g_pFntRodin, fontSize, pos, IM_COL32_WHITE, lines[i].c_str());
++    }
++}
++#endif
++
+ static std::vector<std::function<void()>> g_imguiDrawQueue{};
+ 
+ void Video::EnqueueImGuiDraw(const std::function<void()>& in_rEvent)
+@@ -2006,6 +2082,9 @@ static void DrawImGui()
+     assert(ImGui::GetBackgroundDrawList()->_ClipRectStack.Size == 1 && "Some clip rects were not removed from the stack!");
+ 
+     DrawFPS();
++#ifdef __PROSPERO__
++    DrawPS5DebugOverlay();
++#endif
+     DrawProfiler();
+     ImGui::Render();
+ 
+diff --git a/MarathonRecomp/hid/driver/sdl/peripheral/peripheral_manager_sdl.cpp b/MarathonRecomp/hid/driver/sdl/peripheral/peripheral_manager_sdl.cpp
+index c39bc48..805560b 100644
+--- a/MarathonRecomp/hid/driver/sdl/peripheral/peripheral_manager_sdl.cpp
++++ b/MarathonRecomp/hid/driver/sdl/peripheral/peripheral_manager_sdl.cpp
+@@ -10,6 +10,10 @@
+ #include <ui/game_window.h>
+ #include <xxHashMap.h>
+ 
++#ifdef __PROSPERO__
++#include <ps5_pad.h>
++#endif
++
+ namespace HID
+ {
+     static PeripheralManagerSDL g_manager{};
+@@ -65,6 +69,10 @@ namespace HID
+ 
+         SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+ 
++#ifdef __PROSPERO__
++        PS5Pad_Attach();
++#endif
++
+         if (const auto mappings = SDL_AddGamepadMappingsFromFile("gamecontrollerdb.txt"); mappings > 0)
+             LOGFN("Loaded SDL gamepad mappings: {}", mappings);
+ 
+diff --git a/MarathonRecomp/kernel/memory.cpp b/MarathonRecomp/kernel/memory.cpp
+index ef17410..3919832 100644
+--- a/MarathonRecomp/kernel/memory.cpp
++++ b/MarathonRecomp/kernel/memory.cpp
+@@ -4,6 +4,55 @@
+ 
+ constexpr size_t DEFAULT_HOST_MEMORY_BEGIN = 0x100000000;
+ 
++#ifdef __PROSPERO__
++#include <os/ps5/ps5_paths.h>
++#include <ps5platform/shm.h>
++#include <cstdio>
++
++// Runs from a static constructor, before main and the logger: failures are
++// written straight to the title's log.
++static void PS5MemoryError(const char* what, int result)
++{
++    if (FILE* f = fopen(PS5_MARATHON_LOG, "a"))
++    {
++        fprintf(f, "Guest memory: %s failed (0x%x)\n", what, (unsigned)result);
++        fclose(f);
++    }
++}
++
++static uint8_t* PS5MapGuestMemory(void* hint, size_t bytes)
++{
++    void* reserved = nullptr;
++    int result = ps5_vrange_reserve(bytes, hint, 0x10000, &reserved);
++    if (result != 0)
++    {
++        PS5MemoryError("reserving the 4 GiB range", result);
++        return nullptr;
++    }
++
++    static ps5_shm shm;
++    result = ps5_shm_create(bytes, &shm);
++    if (result != 0)
++    {
++        PS5MemoryError("allocating 4 GiB of direct memory", result);
++        ps5_vrange_release(reserved, bytes);
++        return nullptr;
++    }
++
++    void* view = nullptr;
++    result = ps5_shm_map(&shm, 0, bytes, reserved, PS5_SHM_READ | PS5_SHM_WRITE, PS5_SHM_FIXED, &view);
++    if (result != 0 || view != reserved)
++    {
++        PS5MemoryError("mapping the guest memory", result);
++        ps5_shm_destroy(&shm);
++        ps5_vrange_release(reserved, bytes);
++        return nullptr;
++    }
++
++    return (uint8_t*)view;
++}
++#endif
++
+ Memory::Memory()
+ {
+ #ifdef _WIN32
+@@ -17,6 +66,22 @@ Memory::Memory()
+ 
+     DWORD oldProtect;
+     VirtualProtect(base, PPC_VIRTUAL_MEMORY_BEGIN, PAGE_NOACCESS, &oldProtect);
++#elif defined(__PROSPERO__)
++    // A PS5 title's anonymous (flexible) memory is far smaller than the guest's
++    // 4 GiB, so mmap fails. Back the guest with one direct-memory object mapped
++    // into a reserved range instead (the SDK's ps5platform layer).
++    base = PS5MapGuestMemory((void*)DEFAULT_HOST_MEMORY_BEGIN, PPC_MEMORY_SIZE);
++
++    if (base == nullptr)
++        return;
++
++    // Direct memory is not zeroed for the title, unlike the anonymous memory
++    // the other platforms get. The physical heap and the XEX's BSS rely on
++    // fresh memory being zero (the guest D3D device's ring counters left
++    // garbage made its command-ring allocator fail on entering a stage).
++    memset(base, 0, PPC_MEMORY_SIZE);
++
++    mprotect(base, PPC_VIRTUAL_MEMORY_BEGIN, PROT_NONE);
+ #else
+     base = (uint8_t*)mmap((void*)DEFAULT_HOST_MEMORY_BEGIN, PPC_MEMORY_SIZE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+ 
+diff --git a/MarathonRecomp/main.cpp b/MarathonRecomp/main.cpp
+index 58dda75..21290dc 100644
+--- a/MarathonRecomp/main.cpp
++++ b/MarathonRecomp/main.cpp
+@@ -26,6 +26,12 @@
+ #include <preload_executable.h>
+ #include <app.h>
+ 
++#ifdef __PROSPERO__
++#include <os/ps5/ps5_paths.h>
++#include <os/ps5/crash_ps5.h>
++extern "C" int sceSystemServiceHideSplashScreen(void);
++#endif
++
+ #ifdef _WIN32
+ #include <timeapi.h>
+ #endif
+@@ -176,6 +182,25 @@ int main(int argc, char *argv[])
+     timeBeginPeriod(1);
+ #endif
+ 
++#ifdef __PROSPERO__
++    {
++        // A title must hide the launch splash itself, or it covers the game.
++        sceSystemServiceHideSplashScreen();
++
++        // First run on the console: make sure the user folder exists.
++        std::error_code ec;
++        std::filesystem::create_directories(PS5_MARATHON_USER, ec);
++        std::remove(PS5_MARATHON_LOG);
++        os::logger::Init();
++        LOGFN("Marathon Recompiled PS5 title " MARATHON_TITLE_ID " starting; game files in {}", PS5_MARATHON_ROOT);
++        os::ps5::InstallCrashHandler();
++
++        // SDL only uses its dummy drivers when asked to by name; they are all the PS5 build has for now.
++        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
++        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "ps5");
++    }
++#endif
++
+     os::process::CheckConsole();
+ 
+     if (!os::registry::Init())
+@@ -262,6 +287,18 @@ int main(int argc, char *argv[])
+ 
+     std::filesystem::path modulePath;
+     bool isGameInstalled = Installer::checkGameInstall(GetGamePath(), modulePath);
++
++#ifdef __PROSPERO__
++    // No installer on PS5: game files are installed on PC and copied over.
++    if (!isGameInstalled)
++    {
++        LOGFN_ERROR("Game files not found in \"{}\". Copy the PC install's \"game\" folder (and \"dlc\" if any) there.",
++            (const char*)GetGamePath().u8string().c_str());
++        std::_Exit(1);
++    }
++    forceInstaller = forceDLCInstaller = false;
++#endif
++
+     bool runInstallerWizard = forceInstaller || forceDLCInstaller || !isGameInstalled;
+     if (runInstallerWizard)
+     {
+diff --git a/MarathonRecomp/os/registry.h b/MarathonRecomp/os/registry.h
+index d95b36a..bc2b8f7 100644
+--- a/MarathonRecomp/os/registry.h
++++ b/MarathonRecomp/os/registry.h
+@@ -13,7 +13,7 @@ namespace os::registry
+ 
+ #if _WIN32
+ #include <os/win32/registry_win32.inl>
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(__PROSPERO__)
+ #include <os/linux/registry_linux.inl>
+ #elif defined(__APPLE__)
+ #include <os/macos/registry_macos.inl>
+diff --git a/MarathonRecomp/stdafx.h b/MarathonRecomp/stdafx.h
+index c9a9310..9ecc105 100644
+--- a/MarathonRecomp/stdafx.h
++++ b/MarathonRecomp/stdafx.h
+@@ -12,6 +12,9 @@ using Microsoft::WRL::ComPtr;
+ #elif defined(__linux__) || defined(__APPLE__)
+ #include <unistd.h>
+ #include <pwd.h>
++#elif defined(__PROSPERO__)
++#include <unistd.h>
++#include <limits.h>
+ #endif
+ 
+ #ifdef MARATHON_RECOMP_D3D12
+diff --git a/MarathonRecomp/ui/game_window.cpp b/MarathonRecomp/ui/game_window.cpp
+index ca4e362..da390ba 100644
+--- a/MarathonRecomp/ui/game_window.cpp
++++ b/MarathonRecomp/ui/game_window.cpp
+@@ -264,6 +264,10 @@ void GameWindow::Init(const char* sdlVideoDriver)
+     s_renderWindow = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(s_pWindow), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+ #elif defined(PLUME_SDL_VULKAN_ENABLED)
+     s_renderWindow = s_pWindow;
++#elif defined(__PROSPERO__)
++    // Rendered at 2560x1440 on the display plane; the VideoOut WSI scales it
++    // into its 3840x2160 framebuffers for the TV.
++    s_renderWindow = { 2560, 1440 };
+ #elif defined(__linux__)
+     s_renderWindow = {
+         (Display*)SDL_GetPointerProperty(SDL_GetWindowProperties(s_pWindow), SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr),
+diff --git a/MarathonRecomp/user/config_def.h b/MarathonRecomp/user/config_def.h
+index 9cd884f..b7f4d2a 100644
+--- a/MarathonRecomp/user/config_def.h
++++ b/MarathonRecomp/user/config_def.h
+@@ -86,6 +86,7 @@ CONFIG_DEFINE("Video", int32_t, WindowHeight, 720, false);
+ CONFIG_DEFINE_ENUM("Video", EWindowState, WindowState, EWindowState::Normal, false);
+ CONFIG_DEFINE_LOCALISED("Video", int32_t, Monitor, 0, false);
+ CONFIG_DEFINE_ENUM_LOCALISED("Video", EAspectRatio, AspectRatio, EAspectRatio::Auto, false);
++// On PS5 the output resolution itself is 2560x1440 (ui/game_window.cpp).
+ CONFIG_DEFINE_LOCALISED("Video", float, ResolutionScale, 1.0f, false);
+ CONFIG_DEFINE_LOCALISED("Video", bool, Fullscreen, true, false);
+ CONFIG_DEFINE_LOCALISED("Video", bool, VSync, true, false);
+@@ -94,13 +95,33 @@ CONFIG_DEFINE_LOCALISED("Video", int32_t, FPS, 60, false);
+ CONFIG_DEFINE("Video", bool, ShowFPS, false, false);
+ CONFIG_DEFINE("Video", uint32_t, MaxFrameLatency, 2, false);
+ CONFIG_DEFINE_LOCALISED("Video", float, Brightness, 0.5f, false);
++#ifdef __PROSPERO__
++CONFIG_DEFINE_ENUM_LOCALISED("Video", EAntiAliasing, AntiAliasing, EAntiAliasing::MSAA8x, false);
++#else
+ CONFIG_DEFINE_ENUM_LOCALISED("Video", EAntiAliasing, AntiAliasing, EAntiAliasing::MSAA4x, false);
++#endif
+ CONFIG_DEFINE_LOCALISED("Video", bool, TransparencyAntiAliasing, true, false);
+ CONFIG_DEFINE("Video", uint32_t, AnisotropicFiltering, 16, false);
++#ifdef __PROSPERO__
++CONFIG_DEFINE_ENUM_LOCALISED("Video", EShadowResolution, ShadowResolution, EShadowResolution::x8192, false);
++#else
+ CONFIG_DEFINE_ENUM_LOCALISED("Video", EShadowResolution, ShadowResolution, EShadowResolution::x4096, false);
++#endif
++#ifdef __PROSPERO__
++CONFIG_DEFINE_ENUM_LOCALISED("Video", EReflectionResolution, ReflectionResolution, EReflectionResolution::Full, false);
++#else
+ CONFIG_DEFINE_ENUM_LOCALISED("Video", EReflectionResolution, ReflectionResolution, EReflectionResolution::Half, false);
++#endif
++#ifdef __PROSPERO__
++CONFIG_DEFINE_ENUM_LOCALISED("Video", ERadialBlur, RadialBlur, ERadialBlur::Enhanced, false);
++#else
+ CONFIG_DEFINE_ENUM_LOCALISED("Video", ERadialBlur, RadialBlur, ERadialBlur::Original, false);
++#endif
++#ifdef __PROSPERO__
++CONFIG_DEFINE_ENUM_LOCALISED("Video", ECutsceneAspectRatio, CutsceneAspectRatio, ECutsceneAspectRatio::Unlocked, false);
++#else
+ CONFIG_DEFINE_ENUM_LOCALISED("Video", ECutsceneAspectRatio, CutsceneAspectRatio, ECutsceneAspectRatio::Original, false);
++#endif
+ CONFIG_DEFINE_ENUM_LOCALISED("Video", EUIAlignmentMode, UIAlignmentMode, EUIAlignmentMode::Edge, false);
+ 
+ CONFIG_DEFINE_LOCALISED("Codes", bool, AlwaysUnlockedDebugSettings, false, false);
+diff --git a/MarathonRecomp/user/paths.cpp b/MarathonRecomp/user/paths.cpp
+index 1c6584a..caa9a04 100644
+--- a/MarathonRecomp/user/paths.cpp
++++ b/MarathonRecomp/user/paths.cpp
+@@ -1,5 +1,8 @@
+ #include "paths.h"
+ #include <os/process.h>
++#ifdef __PROSPERO__
++#include <os/ps5/ps5_paths.h>
++#endif
+ 
+ std::filesystem::path g_executableRoot = os::process::GetExecutableRoot();
+ std::filesystem::path g_userPath = BuildUserPath();
+@@ -22,6 +25,8 @@ std::filesystem::path BuildUserPath()
+         userPath = std::filesystem::path{ knownPath } / USER_DIRECTORY;
+ 
+     CoTaskMemFree(knownPath);
++#elif defined(__PROSPERO__)
++    userPath = PS5_MARATHON_USER;
+ #elif defined(__linux__) || defined(__APPLE__)
+     const char* homeDir = getenv("HOME");
+ #if defined(__linux__)
+diff --git a/MarathonRecomp/os/ps5/crash_ps5.cpp b/MarathonRecomp/os/ps5/crash_ps5.cpp
+new file mode 100644
+index 0000000..a168eea
+--- /dev/null
++++ b/MarathonRecomp/os/ps5/crash_ps5.cpp
+@@ -0,0 +1,140 @@
++// Crash reporter for the PS5 title: on a fatal signal, writes the faulting
++// address and a backtrace to stdout and to the title's log (PS5_MARATHON_LOG).
++// Addresses are printed relative to the payload's load base so they can be
++// resolved offline with:  llvm-symbolizer-18 -e MarathonRecomp.elf 0x<offset>
++
++#include <os/ps5/crash_ps5.h>
++#include <os/ps5/ps5_paths.h>
++
++#include <cstdarg>
++#include <fcntl.h>
++
++#include <signal.h>
++#include <ucontext.h>
++#include <unwind.h>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <unistd.h>
++
++extern "C" char __ehdr_start; // Start of our own ELF image (provided by lld).
++
++namespace
++{
++    int g_logFd = -1;
++
++    // printf to stdout and the log file, with write() only (signal handler).
++    __attribute__((format(printf, 1, 2))) void CrashPrint(const char* fmt, ...)
++    {
++        char buf[512];
++        va_list args;
++        va_start(args, fmt);
++        int n = std::vsnprintf(buf, sizeof(buf), fmt, args);
++        va_end(args);
++        if (n <= 0)
++            return;
++        if (n > (int)sizeof(buf) - 1)
++            n = sizeof(buf) - 1;
++        (void)!write(1, buf, n);
++        if (g_logFd >= 0)
++            (void)!write(g_logFd, buf, n);
++    }
++
++    uintptr_t ImageBase() { return reinterpret_cast<uintptr_t>(&__ehdr_start); }
++
++    void PrintAddress(const char* label, uintptr_t addr)
++    {
++        const uintptr_t base = ImageBase();
++        if (addr >= base && addr - base < 0x10000000)
++            CrashPrint("[crash]   %s 0x%016llx  (elf+0x%llx)\n", label, (unsigned long long)addr, (unsigned long long)(addr - base));
++        else
++            CrashPrint("[crash]   %s 0x%016llx\n", label, (unsigned long long)addr);
++    }
++
++    struct BacktraceState { int depth; };
++
++    _Unwind_Reason_Code BacktraceStep(_Unwind_Context* context, void* arg)
++    {
++        auto* state = static_cast<BacktraceState*>(arg);
++        const uintptr_t ip = _Unwind_GetIP(context);
++        if (ip == 0 || state->depth >= 48)
++            return _URC_END_OF_STACK;
++
++        char label[16];
++        std::snprintf(label, sizeof(label), "#%02d", state->depth++);
++        PrintAddress(label, ip);
++        return _URC_NO_REASON;
++    }
++
++    void OnFatalSignal(int sig, siginfo_t* info, void* ucontextRaw)
++    {
++        static volatile sig_atomic_t s_inHandler = 0;
++        if (s_inHandler)
++            _exit(128 + sig);
++        s_inHandler = 1;
++
++        const char* name = sig == SIGSEGV ? "SIGSEGV" : sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL"
++                         : sig == SIGFPE ? "SIGFPE" : sig == SIGABRT ? "SIGABRT" : "signal";
++
++        CrashPrint("\n[crash] ===== %s (%d) in thread %p =====\n", name, sig, (void*)pthread_self());
++        CrashPrint("[crash]   image base 0x%016llx\n", (unsigned long long)ImageBase());
++        if (info)
++            CrashPrint("[crash]   fault address %p (code %d)\n", info->si_addr, info->si_code);
++
++        if (auto* uc = static_cast<ucontext_t*>(ucontextRaw))
++        {
++            PrintAddress("rip", (uintptr_t)uc->uc_mcontext.mc_rip);
++            CrashPrint("[crash]   rsp 0x%016llx rbp 0x%016llx\n",
++                (unsigned long long)uc->uc_mcontext.mc_rsp, (unsigned long long)uc->uc_mcontext.mc_rbp);
++
++            // The unwinder stops at the signal frame here, so also follow the
++            // frame-pointer chain of the faulting thread (frames are kept).
++            CrashPrint("[crash] frames (rbp chain):\n");
++            uintptr_t rsp = (uintptr_t)uc->uc_mcontext.mc_rsp;
++            uintptr_t* frame = (uintptr_t*)uc->uc_mcontext.mc_rbp;
++            for (int i = 0; i < 32 && frame; i++)
++            {
++                uintptr_t f = (uintptr_t)frame;
++                if (f & 7 || f < rsp || f - rsp > 64 * 1024 * 1024)
++                    break;
++                uintptr_t ret = frame[1];
++                if (ret == 0)
++                    break;
++                char label[16];
++                std::snprintf(label, sizeof(label), "fp%02d", i);
++                PrintAddress(label, ret);
++                frame = (uintptr_t*)frame[0];
++            }
++        }
++
++        CrashPrint("[crash] backtrace (from handler):\n");
++        BacktraceState state{ 0 };
++        _Unwind_Backtrace(BacktraceStep, &state);
++        CrashPrint("[crash] ===== end =====\n");
++        std::fflush(stdout);
++
++        _exit(128 + sig);
++    }
++}
++
++void os::ps5::InstallCrashHandler()
++{
++    g_logFd = open(PS5_MARATHON_LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
++
++    // Separate stack so stack overflows can still be reported.
++    static uint8_t s_altStack[64 * 1024];
++    stack_t ss{};
++    ss.ss_sp = s_altStack;
++    ss.ss_size = sizeof(s_altStack);
++    sigaltstack(&ss, nullptr);
++
++    struct sigaction sa{};
++    sa.sa_sigaction = OnFatalSignal;
++    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
++    sigemptyset(&sa.sa_mask);
++
++    for (int sig : { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT })
++        sigaction(sig, &sa, nullptr);
++
++    CrashPrint("[ps5] crash handler installed, image base 0x%016llx\n", (unsigned long long)ImageBase());
++}
+diff --git a/MarathonRecomp/os/ps5/crash_ps5.h b/MarathonRecomp/os/ps5/crash_ps5.h
+new file mode 100644
+index 0000000..58f9c24
+--- /dev/null
++++ b/MarathonRecomp/os/ps5/crash_ps5.h
+@@ -0,0 +1,7 @@
++#pragma once
++
++namespace os::ps5
++{
++    // Prints faulting address + backtrace to stdout on SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT.
++    void InstallCrashHandler();
++}
+diff --git a/MarathonRecomp/os/ps5/logger_ps5.cpp b/MarathonRecomp/os/ps5/logger_ps5.cpp
+new file mode 100644
+index 0000000..674ed5e
+--- /dev/null
++++ b/MarathonRecomp/os/ps5/logger_ps5.cpp
+@@ -0,0 +1,34 @@
++#include <os/logger.h>
++#include <os/ps5/ps5_paths.h>
++
++#include <cstdio>
++#include <mutex>
++
++// A title's stdout goes nowhere the PC can see, so every line also goes to
++// PS5_MARATHON_LOG (fetch it over FTP).
++static FILE* g_logFile = nullptr;
++static std::mutex g_logMutex;
++
++void os::logger::Init()
++{
++    setvbuf(stdout, nullptr, _IOLBF, 0);
++
++    std::lock_guard lock(g_logMutex);
++    if (!g_logFile)
++        g_logFile = std::fopen(PS5_MARATHON_LOG, "a");
++}
++
++void os::logger::Log(const std::string_view str, ELogType type, const char* func)
++{
++    std::string line = func ? fmt::format("[{}] {}", func, str) : std::string(str);
++    fmt::println("{}", line);
++    std::fflush(stdout);
++
++    std::lock_guard lock(g_logMutex);
++    if (g_logFile)
++    {
++        std::fwrite(line.data(), 1, line.size(), g_logFile);
++        std::fputc('\n', g_logFile);
++        std::fflush(g_logFile);
++    }
++}
+diff --git a/MarathonRecomp/os/ps5/misc_ps5.cpp b/MarathonRecomp/os/ps5/misc_ps5.cpp
+new file mode 100644
+index 0000000..186d416
+--- /dev/null
++++ b/MarathonRecomp/os/ps5/misc_ps5.cpp
+@@ -0,0 +1,35 @@
++// Small OS hooks for the PS5 build.
++
++#include <os/locale.h>
++#include <os/media.h>
++#include <os/user.h>
++#include <os/version.h>
++#include <os/logger.h>
++
++std::string os::locale::ConvertToUTF8(Encoding in_encoding, const std::string& in_rStr)
++{
++    // TODO(ps5): no iconv in the payload SDK. Shift-JIS text is passed through
++    // unchanged for now (only affects Japanese strings).
++    static bool s_warned = false;
++    if (!s_warned)
++    {
++        s_warned = true;
++        LOGN_WARNING("PS5: Shift-JIS conversion not implemented, passing text through.");
++    }
++    return in_rStr;
++}
++
++bool os::media::IsExternalMediaPlaying()
++{
++    return false;
++}
++
++bool os::user::IsDarkTheme()
++{
++    return true;
++}
++
++os::version::OSVersion os::version::GetOSVersion()
++{
++    return os::version::OSVersion();
++}
+diff --git a/MarathonRecomp/os/ps5/process_ps5.cpp b/MarathonRecomp/os/ps5/process_ps5.cpp
+new file mode 100644
+index 0000000..dd59cde
+--- /dev/null
++++ b/MarathonRecomp/os/ps5/process_ps5.cpp
+@@ -0,0 +1,45 @@
++#include <os/process.h>
++#include <os/ps5/ps5_paths.h>
++
++// Payloads are loaded from memory by an ELF loader, so there is no executable
++// file on disk. Pretend it lives in the port's root folder so that relative
++// lookups (portable.txt, game/, dlc/) resolve there.
++std::filesystem::path os::process::GetExecutablePath()
++{
++    return std::filesystem::path(PS5_MARATHON_ROOT) / "MarathonRecomp.elf";
++}
++
++std::filesystem::path os::process::GetExecutableRoot()
++{
++    return GetExecutablePath().remove_filename();
++}
++
++std::filesystem::path os::process::GetWorkingDirectory()
++{
++    char cwd[PATH_MAX] = {};
++    if (getcwd(cwd, sizeof(cwd)) != nullptr)
++        return std::filesystem::path(std::u8string_view((const char8_t*)(cwd)));
++
++    return std::filesystem::path();
++}
++
++bool os::process::SetWorkingDirectory(const std::filesystem::path& path)
++{
++    return chdir(path.c_str()) == 0;
++}
++
++bool os::process::StartProcess(const std::filesystem::path&, const std::vector<std::string>&, std::filesystem::path)
++{
++    // No process spawning from a payload.
++    return false;
++}
++
++void os::process::CheckConsole()
++{
++    // stdout is forwarded to the PC through the ELF loader connection.
++    g_consoleVisible = true;
++}
++
++void os::process::ShowConsole()
++{
++}
+diff --git a/MarathonRecomp/os/ps5/ps5_paths.h b/MarathonRecomp/os/ps5/ps5_paths.h
+new file mode 100644
+index 0000000..c304af8
+--- /dev/null
++++ b/MarathonRecomp/os/ps5/ps5_paths.h
+@@ -0,0 +1,11 @@
++#pragma once
++
++// Where the port lives on the PS5. The game runs as title PPSA90606, a folder in
++// /data/homebrew that ShadowMountPlus mounts at /app0 when the tile is launched.
++//   /data/marathon/game/   installed game files (copy of the PC install's "game" folder)
++//   /data/marathon/dlc/    installed DLC (copy of the PC install's "dlc" folder)
++//   /app0/user/            config and saves (the title folder can be written)
++//   /app0/marathon.log     log of the last run (fetch it over FTP)
++#define PS5_MARATHON_ROOT "/data/marathon"
++#define PS5_MARATHON_USER "/app0/user"
++#define PS5_MARATHON_LOG  "/app0/marathon.log"

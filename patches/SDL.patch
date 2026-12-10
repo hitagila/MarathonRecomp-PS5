@@ -1,0 +1,157 @@
+diff --git a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
+index aed406cc2..be24b13b3 100644
+--- a/src/audio/SDL_audio.c
++++ b/src/audio/SDL_audio.c
+@@ -74,6 +74,9 @@ static const AudioBootStrap *const bootstrap[] = {
+ #ifdef SDL_AUDIO_DRIVER_VITA
+     &VITAAUD_bootstrap,
+ #endif
++#ifdef SDL_AUDIO_DRIVER_PS5
++    &PS5AUDIO_bootstrap,
++#endif
+ #ifdef SDL_AUDIO_DRIVER_N3DS
+     &N3DSAUDIO_bootstrap,
+ #endif
+diff --git a/src/audio/SDL_sysaudio.h b/src/audio/SDL_sysaudio.h
+index 9104be82a..4624c0b08 100644
+--- a/src/audio/SDL_sysaudio.h
++++ b/src/audio/SDL_sysaudio.h
+@@ -386,6 +386,7 @@ extern AudioBootStrap OPENSLES_bootstrap;
+ extern AudioBootStrap PS2AUDIO_bootstrap;
+ extern AudioBootStrap PSPAUDIO_bootstrap;
+ extern AudioBootStrap VITAAUD_bootstrap;
++extern AudioBootStrap PS5AUDIO_bootstrap;
+ extern AudioBootStrap N3DSAUDIO_bootstrap;
+ extern AudioBootStrap NGAGEAUDIO_bootstrap;
+ extern AudioBootStrap EMSCRIPTENAUDIO_bootstrap;
+diff --git a/src/audio/ps5/SDL_ps5audio.c b/src/audio/ps5/SDL_ps5audio.c
+new file mode 100644
+index 000000000..ad3e7aea1
+--- /dev/null
++++ b/src/audio/ps5/SDL_ps5audio.c
+@@ -0,0 +1,125 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++#include "SDL_internal.h"
++
++#ifdef SDL_AUDIO_DRIVER_PS5
++
++/* PS5 playback through sceAudioOut: one 48 kHz float stereo port on the
++   system user's main output. sceAudioOutOutput blocks until the port can take
++   the buffer, so it paces the audio thread and WaitDevice has nothing to do.
++   Modelled on the Vita driver; the sceAudioOut calls follow
++   ps5-payload-dev/SDL's PS5 driver (SDL2). Altered for the MarathonRecomp PS5 port. */
++
++#include "../SDL_sysaudio.h"
++
++#define PS5_AUDIO_USER_SYSTEM        0xFF
++#define PS5_AUDIO_PORT_MAIN          0
++#define PS5_AUDIO_FORMAT_FLOAT_STEREO 4
++#define PS5_AUDIO_FRAMES             512 /* a multiple of 256, 256..2048 */
++
++int sceAudioOutInit(void);
++int sceAudioOutOpen(int userId, int type, int index, unsigned int len, unsigned int freq, unsigned int param);
++int sceAudioOutOutput(int handle, const void *buffer);
++int sceAudioOutClose(int handle);
++
++struct SDL_PrivateAudioData
++{
++    int handle;
++    Uint8 *buffer;
++};
++
++static bool PS5AUDIO_OpenDevice(SDL_AudioDevice *device)
++{
++    if (device->recording) {
++        return SDL_SetError("PS5 audio: recording is not supported");
++    }
++
++    device->hidden = (struct SDL_PrivateAudioData *)SDL_calloc(1, sizeof(*device->hidden));
++    if (!device->hidden) {
++        return false;
++    }
++    device->hidden->handle = -1;
++
++    device->spec.format = SDL_AUDIO_F32LE;
++    device->spec.channels = 2;
++    device->spec.freq = 48000;
++    device->sample_frames = PS5_AUDIO_FRAMES;
++    SDL_UpdatedAudioDeviceFormat(device);
++
++    device->hidden->buffer = (Uint8 *)SDL_aligned_alloc(64, device->buffer_size);
++    if (!device->hidden->buffer) {
++        return false;
++    }
++    SDL_memset(device->hidden->buffer, 0, device->buffer_size);
++
++    device->hidden->handle = sceAudioOutOpen(PS5_AUDIO_USER_SYSTEM, PS5_AUDIO_PORT_MAIN, 0,
++                                             PS5_AUDIO_FRAMES, 48000, PS5_AUDIO_FORMAT_FLOAT_STEREO);
++    if (device->hidden->handle < 0) {
++        return SDL_SetError("sceAudioOutOpen: 0x%08x", (unsigned int)device->hidden->handle);
++    }
++    return true;
++}
++
++static bool PS5AUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buffer_size)
++{
++    return sceAudioOutOutput(device->hidden->handle, buffer) >= 0;
++}
++
++static bool PS5AUDIO_WaitDevice(SDL_AudioDevice *device)
++{
++    return true; /* sceAudioOutOutput blocks */
++}
++
++static Uint8 *PS5AUDIO_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
++{
++    return device->hidden->buffer;
++}
++
++static void PS5AUDIO_CloseDevice(SDL_AudioDevice *device)
++{
++    if (device->hidden) {
++        if (device->hidden->handle >= 0) {
++            sceAudioOutClose(device->hidden->handle);
++        }
++        SDL_aligned_free(device->hidden->buffer);
++        SDL_free(device->hidden);
++        device->hidden = NULL;
++    }
++}
++
++static bool PS5AUDIO_Init(SDL_AudioDriverImpl *impl)
++{
++    sceAudioOutInit(); /* fails harmlessly when already initialised */
++
++    impl->OpenDevice = PS5AUDIO_OpenDevice;
++    impl->PlayDevice = PS5AUDIO_PlayDevice;
++    impl->WaitDevice = PS5AUDIO_WaitDevice;
++    impl->GetDeviceBuf = PS5AUDIO_GetDeviceBuf;
++    impl->CloseDevice = PS5AUDIO_CloseDevice;
++    impl->OnlyHasDefaultPlaybackDevice = true;
++    return true;
++}
++
++AudioBootStrap PS5AUDIO_bootstrap = {
++    "ps5", "PS5 sceAudioOut driver", PS5AUDIO_Init, false, false
++};
++
++#endif /* SDL_AUDIO_DRIVER_PS5 */
