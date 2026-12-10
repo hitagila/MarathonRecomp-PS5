@@ -47,6 +47,23 @@ The title keeps its settings and saves in `/data/homebrew/PPSA90606/user/`, and 
 
 Builds run on Linux or in WSL (Ubuntu 24.04), as root.
 
+### Build tools
+
+Ubuntu 24.04 has everything but LLVM 22, which comes from [apt.llvm.org](https://apt.llvm.org):
+
+```sh
+sudo install -d /etc/apt/keyrings
+wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
+echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+sudo apt update
+sudo apt install clang-18 lld-18 llvm-18 clang-20 llvm-20 libclang-20-dev libclang-cpp20-dev libclc-20-dev \
+    llvm-spirv-20 libllvmspirvlib-20-dev clang-22 lld-22 llvm-22 cmake ninja-build git pkg-config bison flex \
+    nasm glslang-tools python3-mako python3-pil python3-numpy zlib1g-dev libzstd-dev xxd zip unzip lftp pipx
+sudo pipx install meson
+```
+
+### Build
+
 ```sh
 git clone https://github.com/hitagila/MarathonRecomp-PS5.git
 cd MarathonRecomp-PS5
@@ -67,7 +84,7 @@ sudo ./build.sh all "/path/to/your/game"
 | `PS5_IP=… ./build.sh upload` | Copies the title to the console over FTP (keeps `user/`) |
 | `PS5_IP=… ./build.sh log` | Fetches `marathon.log` into `out/` |
 
-`deps` needs clang 18, 20 and 22, lld 22, LLVM 20 with libclc and llvm-spirv 20, meson (from pipx), cmake, ninja, git, xxd, zip, lftp, Python 3 with Pillow and NumPy, and the zlib headers. Set `MR_PS5_DEPS` to keep `deps/` somewhere else.
+`deps` downloads PS5_Vulkan, PS5_Mesa, PS5_PayloadSDK and FFmpeg at pinned revisions, so the first build needs internet access. Set `MR_PS5_DEPS` to keep `deps/` somewhere else.
 
 ## Repository layout
 
